@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -262,5 +263,99 @@ def test_proxy_auth_and_nonstream_and_sse_preserve_messages_and_status():
             )
             assert malformed.status_code == 400
         await router.aclose()
+
+    asyncio.run(run())
+
+
+def test_vision_preserves_frame_across_main_routes_and_keeps_deadline_local():
+    async def run():
+        calls = []
+        image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/dGVzdA=="}}
+        content = [image, {"type": "text", "text": "Read the visible values."}]
+        payload = {"model": "waterfall", "messages": [{"role": "user", "content": content}]}
+        answer = {"choices": [{"message": {"content": '{"scene":"menu_or_map","readings":[]}'}}]}
+        header = "x-wingman-waterfall-frame-deadline-ns"
+        path = "/v1/vision/chat/completions"
+
+        def handler(request):
+            assert header not in request.headers
+            calls.append((request.url.host, json.loads(request.content)))
+            if request.url.host == "claude.invalid":
+                return response(503)
+            return response(body=answer)
+
+        router = ProviderWaterfall(routes(), secret, client_factory=factory(handler))
+        try:
+            app = create_app(router, "bridge")
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:49000"
+            ) as client:
+                assert (await client.post(path, json=payload)).status_code == 401
+                client.headers["Authorization"] = "Bearer bridge"
+                assert (await client.post(path, json=payload)).status_code == 400
+                client.headers[header] = str(time.monotonic_ns() + 5_000_000_000)
+                invalid = await client.post(path, json={**payload, "tools": []})
+                assert invalid.status_code == 400 and not calls
+                result = await client.post(path, json=payload)
+                assert result.status_code == 200 and result.json() == answer
+                assert result.headers["x-wingman-waterfall-frame-deadline"] == "applied"
+                assert result.headers["x-wingman-waterfall-route"] == "gpt"
+                assert [host for host, _ in calls] == ["claude.invalid", "gpt.invalid"]
+                assert [body["model"] for _, body in calls] == ["h", "g"]
+                assert all(body["messages"] == payload["messages"] for _, body in calls)
+                assert not router._active
+        finally:
+            await router.aclose()
+
+    asyncio.run(run())
+
+
+def test_frame_budget_cancels_fallback_body_without_sending_a_third_request():
+    async def run():
+        calls = []
+        closed = asyncio.Event()
+
+        class SlowBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'{"choices":'
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        def handler(request):
+            calls.append(request.url.host)
+            if request.url.host == "claude.invalid":
+                return response(503)
+            return httpx.Response(200, stream=SlowBody())
+
+        router = ProviderWaterfall(routes(), secret, client_factory=factory(handler))
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(router, "bridge")),
+                base_url="http://127.0.0.1:49000",
+                headers={"Authorization": "Bearer bridge"},
+            ) as client:
+                path = "/v1/vision/chat/completions"
+                body = {"messages": [{"role": "user", "content": "frame"}]}
+                header = "x-wingman-waterfall-frame-deadline-ns"
+                expired = await client.post(path, json=body, headers={header: "0"})
+                assert expired.status_code == 504 and calls == []
+                streaming = await client.post(
+                    path, json={**body, "stream": True},
+                    headers={header: str(time.monotonic_ns() + 5_000_000_000)},
+                )
+                assert streaming.status_code == 400 and calls == []
+                result = await asyncio.wait_for(client.post(
+                    path, json=body, headers={header: str(time.monotonic_ns() + 500_000_000)},
+                ), timeout=2)
+                assert result.status_code == 504
+                assert result.json()["error"]["code"] == "frame_deadline_exceeded"
+                assert calls == ["claude.invalid", "gpt.invalid"]
+                assert closed.is_set()
+                assert router.status()["last_selected_route"] is None
+                assert not router._active
+        finally:
+            await router.aclose()
 
     asyncio.run(run())

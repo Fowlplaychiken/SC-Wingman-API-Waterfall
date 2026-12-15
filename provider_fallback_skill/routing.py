@@ -317,18 +317,21 @@ class ProviderWaterfall:
                 headers["Authorization"] = "Bearer " + token
         return headers
 
-    async def _read(self, response):
+    async def _read(self, response, *, raw=False):
         data = bytearray()
-        async for chunk in response.aiter_bytes():
+        chunks = response.aiter_raw() if raw else response.aiter_bytes()
+        async for chunk in chunks:
             if len(data) + len(chunk) > self.response_limit_bytes:
                 raise RoutingFailure(502, "upstream_response_too_large")
             data.extend(chunk)
         return bytes(data)
 
-    async def open(self, payload, *, bridge_port=None):
+    async def open(self, payload, *, bridge_port=None, frame_deadline_ns=None):
         """Inspect upstream status before the caller commits HTTP response headers."""
         request_id = uuid.uuid4().hex
         for route in self.routes:
+            if frame_deadline_ns is not None and time.monotonic_ns() >= frame_deadline_ns:
+                raise RoutingFailure(504, "frame_deadline_exceeded", request_id)
             with self._lock:
                 if self._closed:
                     raise self._terminal(route, 503, "bridge_closed", request_id)
@@ -384,7 +387,7 @@ class ProviderWaterfall:
                     if key not in route.omit_request_fields
                 }
                 assistance_status = None
-                if route.jev_assist and self.assistance is not None:
+                if frame_deadline_ns is None and route.jev_assist and self.assistance is not None:
                     from .jev_assist import NativeJevRefused
 
                     try:
@@ -461,6 +464,8 @@ class ProviderWaterfall:
                     with self._lock:
                         self._last_budget = {"route_id": route.route_id, **budget}
                 request = client.build_request("POST", route.endpoint, headers=headers, json=body)
+                if frame_deadline_ns is not None and time.monotonic_ns() >= frame_deadline_ns:
+                    raise RoutingFailure(504, "frame_deadline_exceeded")
                 response = await client.send(request, stream=True)
                 status = response.status_code
                 if status == 200:
@@ -498,6 +503,25 @@ class ProviderWaterfall:
                             stream=httpx.ByteStream(raw_reply),
                             request=request,
                             headers={"content-type": "application/json"},
+                        )
+                    if frame_deadline_ns is not None:
+                        frame_reply = (
+                            response.content if response.is_stream_consumed
+                            else await self._read(response, raw=True)
+                        )
+                        if len(frame_reply) > self.response_limit_bytes:
+                            raise RoutingFailure(502, "upstream_response_too_large")
+                        if time.monotonic_ns() >= frame_deadline_ns:
+                            raise RoutingFailure(504, "frame_deadline_exceeded")
+                        frame_headers = {
+                            name: response.headers[name]
+                            for name in ("content-type", "content-encoding")
+                            if name in response.headers
+                        }
+                        await response.aclose()
+                        response = httpx.Response(
+                            200, stream=httpx.ByteStream(frame_reply),
+                            request=request, headers=frame_headers,
                         )
                     upstream = Upstream(
                         response, client, route.route_id, self, request_id=request_id

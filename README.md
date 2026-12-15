@@ -2,7 +2,7 @@
 
 Choose a preferred AI model and a backup for your Wingman. Waterfall routes its conversation model (**Main**), its background model (**Support**), or both through providers you configure. You keep Wingman's existing voice controls, tools, memory and workflows.
 
-**v0.4.4** · **Wingman AI 3.2.14+ / custom skill API v3** · [Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases) · [Manual configuration](CONFIGURATION.md)
+**v0.4.5** · **Wingman AI 3.2.14+ / custom skill API v3** · [Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases) · [Manual configuration](CONFIGURATION.md)
 
 Use hosted APIs, a compatible local model server, or a mix. Main and Support are independent and start **off**. Waterfall works as a standalone Wingman skill; it does not require other Star Citizen modules.
 
@@ -31,6 +31,8 @@ Once setup is active, keep making your usual requests. You do not need to name W
 | “Reset Provider fallback exhaustion for Main.” | Clears remembered exhaustion after you have repaired the account or key. You can request Support separately. |
 
 Wingman interprets ordinary phrasing and calls the skill's typed tools. The tool names are `provider_fallback_setup`, `provider_fallback_status`, `provider_fallback_models` and `provider_fallback_reset`; status and reset accept a `main` or `support` role.
+
+**Using Wailing Wilma?** Its optional [vision connection](CONFIGURATION.md#optional-vision-connection) can share Main’s image-capable routes. Each frame keeps its original time limit as Waterfall tries a backup. Installing Waterfall alone never turns on screen capture.
 
 ## When a provider fails
 
