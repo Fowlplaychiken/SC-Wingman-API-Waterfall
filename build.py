@@ -16,12 +16,10 @@ def _public_readme(data: bytes) -> bytes:
     """Make repository-only README links usable from the standalone ZIP."""
     def rewrite(match: re.Match[bytes]) -> bytes:
         destination = match.group(1)
-        if destination.startswith(b"docs/diagrams/"):
-            target = PUBLIC_RAW_BASE.encode() + destination
-        elif destination in {
-            b"benchmarks/WINGMAN-JEV-PAIRED-COMPARISON.png",
-            b"benchmarks/WINGMAN-SUPPORT-24.png",
-        }:
+        if destination.startswith(b"docs/diagrams/") or (
+            destination.startswith(b"benchmarks/")
+            and destination.lower().endswith((b".png", b".jpg", b".jpeg", b".svg", b".webp"))
+        ):
             target = PUBLIC_RAW_BASE.encode() + destination
         elif destination.startswith(b"docs/MODEL-ROLES.md"):
             target = (PUBLIC_BASE + "docs/MODEL-ROLES.md").encode() + destination[

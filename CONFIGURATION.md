@@ -86,6 +86,14 @@ Only eligible failures before successful response headers can fall through. An i
 
 After restoring credits, reset Main with `provider_fallback_reset()` or Support with `provider_fallback_reset(role="support")`. The next request tries the preferred route and announces recovery when successful. Replacing the relevant key or restarting the module also clears exhaustion. A reset does not add credits; failure log entries remain available. The Support listener has no status/reset endpoint. `provider_fallback_status()` reads Main route status; `provider_fallback_models(route_id="...")` lists advertised models for a Main route.
 
+## Optional vision connection
+
+For Wailing Wilma, pick **Waterfall** as the reader on the same computer. Use the Main listener’s base URL (for example `http://127.0.0.1:49000/v1`), model `waterfall` and the name of its saved bridge secret. Use your actual port. Support does not accept vision requests.
+
+Choose routes that accept images. A fallback can send the frame to another configured provider, so use only local routes if screenshots need to stay on your machine. Main shares route order, availability and account health with the reader. Use a separate Main listener if you want independent routes.
+
+Compatible clients send a nonstreaming request without tools to `POST /v1/vision/chat/completions` with the Main bearer and `X-Wingman-Waterfall-Frame-Deadline-Ns` set to the absolute deadline on the host’s monotonic clock in nanoseconds. The deadline covers fallback and response buffering. The bridge skips Jev tool selection, reports the selected route in `X-Wingman-Waterfall-Route` and confirms the deadline with `X-Wingman-Waterfall-Frame-Deadline: applied`. An expired frame returns HTTP 504.
+
 ## Optional Jev assistance on Main
 
 `jev_assist` is per Main route and defaults to `false`. It uses Wingman's existing Decision Model/System One interface to narrow the first tool choice on a text turn. Support does not use this option. Configure Wingman's Decision Model first; `jev_min_confidence` defaults to `0.8`. Uncertain decisions keep the full tool list, and tool-result turns get the full catalogue. A selected tool is not argument validation or proof of successful execution. Jev exhaustion falls back to the same Main model until reset; a provider refusal remains a refusal.
