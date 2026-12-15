@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import ipaddress
 import json
+import time
 from contextlib import asynccontextmanager
 
 import httpx
@@ -13,6 +15,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from .routing import RoutingFailure
+
+_FRAME_DEADLINE = "x-wingman-waterfall-frame-deadline-ns"
 
 
 def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_only=False):
@@ -101,6 +105,32 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
 
     @app.post("/v1/chat/completions")
     async def completion(request: Request):
+        return await complete(request)
+
+    @app.post("/v1/vision/chat/completions")
+    async def vision_completion(request: Request):
+        deadline = request.headers.get(_FRAME_DEADLINE)
+        try:
+            local = ipaddress.ip_address(request.client.host).is_loopback
+        except (ValueError, AttributeError):
+            local = False
+        if support_only or not local or deadline is None or not deadline.isascii() or (
+            not deadline.isdecimal() or len(deadline) > 19
+        ):
+            return JSONResponse({"error": {"code": "invalid_frame_deadline"}}, status_code=400)
+        frame_deadline_ns = int(deadline)
+        remaining = (frame_deadline_ns - time.monotonic_ns()) / 1_000_000_000
+        if remaining > 0:
+            try:
+                async with asyncio.timeout(min(remaining, router.timeout_seconds)):
+                    result = await complete(request, frame_deadline_ns=frame_deadline_ns)
+                    if time.monotonic_ns() < frame_deadline_ns:
+                        return result
+            except TimeoutError:
+                pass
+        return JSONResponse({"error": {"code": "frame_deadline_exceeded"}}, status_code=504)
+
+    async def complete(request: Request, *, frame_deadline_ns=None):
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > request_limit_bytes:
@@ -111,6 +141,11 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
             if type(payload) is not dict or type(payload.get("messages")) is not list:
                 raise ValueError()
             if "stream" in payload and type(payload["stream"]) is not bool:
+                raise ValueError()
+            if frame_deadline_ns is not None and (
+                payload.get("stream")
+                or set(payload) & {"tools", "tool_choice", "functions", "function_call"}
+            ):
                 raise ValueError()
             if support_only and (
                 payload.get("stream", False)
@@ -127,7 +162,12 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
                 raise ValueError()
         except (ValueError, UnicodeError):
             return JSONResponse({"error": {"code": "invalid_chat_request"}}, status_code=400)
-        upstream = await router.open(payload, bridge_port=request.url.port)
+        if frame_deadline_ns is None:
+            upstream = await router.open(payload, bridge_port=request.url.port)
+        else:
+            upstream = await router.open(
+                payload, bridge_port=request.url.port, frame_deadline_ns=frame_deadline_ns
+            )
 
         async def chunks():
             size = 0
@@ -145,6 +185,8 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
             "x-wingman-waterfall-request-id": upstream.request_id,
             "x-wingman-waterfall-role": router.role,
         }
+        if frame_deadline_ns is not None:
+            headers["x-wingman-waterfall-frame-deadline"] = "applied"
         for key in ("content-type", "content-encoding"):
             if key in upstream.response.headers:
                 headers[key] = upstream.response.headers[key]

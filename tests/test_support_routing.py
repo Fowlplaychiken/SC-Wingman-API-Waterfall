@@ -139,6 +139,7 @@ def test_support_local_contract_keeps_admin_and_actions_out():
             assert (await client.get("/v1/models")).json()["data"][0]["id"] == "local-model"
             assert (await client.get("/status")).status_code == 403
             assert (await client.post("/reset")).status_code == 403
+            assert (await client.post("/v1/vision/chat/completions", json=PAYLOAD)).status_code == 403
             assert (
                 await client.post(
                     "/v1/chat/completions", json=PAYLOAD, headers={"Origin": "https://bad.example"}
