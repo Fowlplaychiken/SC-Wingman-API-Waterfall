@@ -537,7 +537,7 @@ class ProviderFallback(Skill):
 
     @tool(name="provider_fallback_status", description=(
         "Show provider fallback route status. Supports per-turn command scope v1 "
-        "and local voice reply v1. Supports one guide question v1."
+        "and local voice reply v1. Supports one guide question v1 and guide steps v1."
     ))
     async def provider_fallback_status(self, role: str = "main") -> str:
         router = self._router_for(role)
