@@ -202,6 +202,216 @@ def test_unmarked_request_is_unchanged_through_main_and_marker_is_not_in_vision(
     asyncio.run(run())
 
 
+def _question_payload(text="Go back to the last step.", name="lessons_explain"):
+    digest = hashlib.sha256(json.dumps([text, name], separators=(",", ":")).encode()).hexdigest()
+    payload = _payload(f"[wingman-question-scope/v1 100 {name} {digest}]")
+    payload["messages"][-1]["content"] = text
+    payload["tools"].append({
+        "type": "function",
+        "function": {
+            "name": name,
+            "parameters": {
+                "type": "object",
+                "properties": {"question": {"type": "string"}, "intent": {"type": "string"}},
+                "required": ["question"],
+            },
+        },
+    })
+    return payload
+
+
+def test_a_question_can_only_narrow_a_current_menu_to_one_offered_guide():
+    from copy import deepcopy
+
+    original = _question_payload()
+    saved = deepcopy(original)
+    forwarded, guard = consume_scope(original, None, now_ns=101)
+    assert original == saved
+    assert guard.permitted and guard.question_tool == "lessons_explain"
+    assert guard.command_name is None
+    assert "question-scope" not in forwarded["messages"][0]["content"]
+    guide, = forwarded["tools"]
+    assert guide["function"]["name"] == guard.question_tool
+    schema = guide["function"]["parameters"]
+    assert list(schema["properties"]) == schema["required"] == ["question"]
+    assert schema["additionalProperties"] is False
+
+    def assert_text_only(payload, now=101):
+        forwarded, guard = consume_scope(payload, None, now_ns=now)
+        assert guard and not guard.permitted
+        assert "tools" not in forwarded and "tool_choice" not in forwarded
+        assert "question-scope" not in forwarded["messages"][0]["content"]
+
+    for change in ("ambiguous", "missing", "extra", "replaced", "wrong_role", "older", "mixed"):
+        bad = deepcopy(original)
+        if change == "ambiguous":
+            bad["tools"].append(bad["tools"][-1])
+        if change == "missing":
+            bad["tools"].pop()
+        if change == "extra":
+            bad["tools"][-1]["function"]["parameters"]["required"].append("intent")
+        if change == "replaced":
+            bad["messages"][-1]["content"] = "Start the engines."
+        if change == "wrong_role":
+            bad["messages"][-1]["role"] = "assistant"
+        if change == "older":
+            bad["messages"].append({"role": "tool", "content": "handled"})
+        if change == "mixed":
+            bad["messages"][0]["content"] += "\n" + _marker("Read it.", Command())
+        assert_text_only(bad)
+    assert_text_only(_question_payload(name="execute_command"))
+    assert_text_only(dict(original, tool_choice="none"))
+    assert_text_only(dict(original, functions=[]))
+    assert_text_only(original, 5_000_000_101)
+    assert_text_only(original, 99)
+
+
+def test_reject_commands_extra_rounds_and_hidden_calls_in_place_of_guide_questions():
+    from copy import deepcopy
+
+    _, guard = consume_scope(_question_payload(), None, now_ns=101)
+    args = {"question": "Go back to the last step."}
+    proposal = {
+        "id": "c1", "type": "function",
+        "function": {"name": "lessons_explain", "arguments": json.dumps(args)},
+    }
+    msg = {"role": "assistant", "tool_calls": [proposal]}
+
+    def checked(message, now=101):
+        data = {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+        body = json.dumps(data).encode()
+        parsed = json.loads(validate_response(body, guard, None, now_ns=now))
+        return parsed["choices"][0]["message"]
+
+    assert checked(msg) == msg
+    for name, params in [
+        ("execute_command", args),
+        ("lessons_explain", {"question": "Hello", "intent": "do_it"}),
+        ("lessons_explain", {"question": "  "}),
+        ("lessons_explain", {"question": False}),
+        ("lessons_explain", {"question": "x" * 501}),
+    ]:
+        bad = deepcopy(msg)
+        bad["tool_calls"][0]["function"].update(name=name, arguments=json.dumps(params))
+        assert "tool_calls" not in checked(bad)
+    assert "tool_calls" not in checked(dict(msg, tool_calls=[proposal, proposal]))
+    assert "tool_calls" not in checked(msg, now=5_000_000_101)
+    native = {"type": "tool_use", "id": "c1", "name": "lessons_explain", "input": args}
+    state = {"version": 1, "model": "native", "blocks": [native]}
+    assert checked(dict(msg, wingman_native_state=state))["tool_calls"] == [proposal]
+    native["name"] = "other_guide"
+    assert "tool_calls" not in checked(dict(msg, wingman_native_state=state))
+
+
+def _spoken_report(issued):
+    text = "Give me the reading."
+    result = {"role": "tool", "content": "Played on this device.",
+              "tool_call_id": "talk-1", "name": "local_report"}
+    serialized = json.dumps(
+        [text, result["tool_call_id"], result["name"], result["content"]],
+        separators=(",", ":"),
+    ).encode()
+    digest = hashlib.sha256(serialized).hexdigest()
+    return {
+        "messages": [
+            {"role": "system",
+             "content": f"Start.\n[wingman-local-reply/v1 {issued} {digest}]\nEnd."},
+            {"role": "user", "content": text},
+            {"role": "assistant", "tool_calls": [{
+                "id": "talk-1", "type": "function",
+                "function": {"name": "local_report", "arguments": "{}"},
+            }]},
+            result,
+        ],
+        "tools": [_tool()],
+    }
+
+
+def test_finish_only_matches_the_current_single_result_and_removes_private_marker():
+    from copy import deepcopy
+
+    from provider_fallback_skill.command_scope import consume_local_reply
+
+    now = 10_000_000_000
+    original = _spoken_report(now)
+    unchanged = deepcopy(original)
+    clean, finished = consume_local_reply(original, now_ns=now)
+    assert finished and clean["messages"][0]["content"] == "Start.\nEnd."
+    assert original == unchanged
+    clean["messages"][0]["content"] = "Plain reference"
+    assert consume_local_reply(clean, now_ns=now) == (clean, False)
+    for invalid in (
+        lambda p: p["messages"][1].update(content="A different question"),
+        lambda p: p["messages"][2]["tool_calls"][0].update(id="wrong"),
+        lambda p: p["messages"][2]["tool_calls"][0]["function"].update(name="execute_command"),
+        lambda p: p["messages"][2]["tool_calls"].append({"id": "other"}),
+        lambda p: p["messages"][2].update(function_call={"name": "other"}),
+        lambda p: p["messages"][3].update(tool_call_id="other"),
+        lambda p: p["messages"][3].update(name="not_the_tool"),
+        lambda p: p["messages"][3].update(content="No speaker available."),
+        lambda p: p["messages"].append({"role": "user", "content": "Now what?"}),
+        lambda p: p["messages"].insert(1, p["messages"][0]),
+        lambda p: p.update(stream=True),
+        lambda p: p.update(tool_choice="required"),
+        lambda p: p.update(response_format={"type": "json_object"}),
+    ):
+        request = deepcopy(original)
+        invalid(request)
+        clean, finished = consume_local_reply(request, now_ns=now)
+        assert not finished and "wingman-local-reply" not in json.dumps(clean)
+    assert not consume_local_reply(original, now_ns=now - 1)[1]
+    assert not consume_local_reply(original, now_ns=now + 5_000_000_001)[1]
+    # A user or a tool cannot invoke this by quoting a marker in its own text.
+    original["messages"][0]["role"] = "user"
+    assert consume_local_reply(original, now_ns=now) == (original, False)
+
+
+def test_authenticated_completed_audio_turn_ends_without_any_provider_or_tool_call():
+    import time
+
+    async def run():
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200, stream=httpx.ByteStream(b'{"choices":[{"message":{"content":"normal"}}]}'),
+                headers={"content-type": "application/json"},
+            )
+
+        router = ProviderWaterfall(
+            (RouteSpec("primary", "https://provider.invalid/v1/chat/completions", "fixture"),),
+            None,
+            client_factory=lambda **kwargs: httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+        )
+        app = create_app(router, "test")
+        path = "/v1/chat/completions"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1",
+        ) as client:
+            payload = _spoken_report(time.monotonic_ns())
+            assert (await client.post(path, json=payload)).status_code == 401
+            client.headers["authorization"] = "Bearer test"
+            response = await client.post(path, json=payload)
+            assert response.status_code == 200
+            assert response.headers["x-wingman-waterfall-route"] == "local-reply"
+            data = response.json()
+            assert data["choices"] == [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": ""},
+            }]
+            assert data["usage"]["total_tokens"] == 0 and not requests
+            payload["messages"][-1]["content"] = "I could not play the reply."
+            normal = await client.post(path, json=payload)
+            assert normal.headers["x-wingman-waterfall-route"] == "primary"
+            assert len(requests) == 1 and "wingman-local-reply" not in json.dumps(requests)
+        await router.aclose()
+
+    asyncio.run(run())
+
+
 def test_one_marked_request_yields_at_most_one_command_and_never_forwards_local_proof():
     import gzip
     import time
