@@ -202,6 +202,81 @@ def test_unmarked_request_is_unchanged_through_main_and_marker_is_not_in_vision(
     asyncio.run(run())
 
 
+def _step_question(count=3):
+    packet = _question_payload()
+    guide = packet["tools"][-1]["function"]
+    guide["parameters"]["properties"]["step"] = {"type": "string"}
+    text = packet["messages"][-1]["content"]
+    fields = json.dumps([text, guide["name"], count], separators=(",", ":"))
+    digest = hashlib.sha256(fields.encode()).hexdigest()
+    packet["messages"][0]["content"] = (
+        f"[wingman-question-scope/v1 100 lessons_explain {digest} steps={count}]"
+    )
+    return packet
+
+
+def test_a_numbered_lesson_only_selects_one_of_its_existing_replies():
+    from copy import deepcopy
+
+    payload = _step_question()
+    saved = deepcopy(payload)
+    offered, guard = consume_scope(payload, None, now_ns=101)
+    assert payload == saved and guard.command_name is None
+    assert guard.step_options == ("0", "1", "2", "3")
+    tool, = offered["tools"]
+    shape = tool["function"]["parameters"]
+    assert list(shape["properties"]) == shape["required"] == ["question", "step"]
+    assert shape["properties"]["step"]["enum"] == list(guard.step_options)
+    assert not shape["additionalProperties"]
+    assert "scope/v1" not in offered["messages"][0]["content"]
+
+    def accepted(args):
+        call = {"id": "one", "type": "function",
+                "function": {"name": "lessons_explain", "arguments": json.dumps(args)}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        body = json.dumps({"choices": [{"finish_reason": "tool_calls", "message": message}]})
+        checked = json.loads(validate_response(body.encode(), guard, None, now_ns=102))
+        return checked["choices"][0]["message"] == message
+
+    assert accepted(dict(question="What comes after that?", step="2"))
+    assert accepted(dict(question="Which step?", step="0"))
+    for field in (None, 1, True, [], {}, "4", "", "do_it", "01", "１", "-1", "2 "):
+        assert not accepted(dict(question="What comes after that?", step=field))
+    assert not accepted(dict(question="Which step?"))
+    assert not accepted(dict(question="Which step?", step="1", operation="done"))
+    assert not accepted(dict(question="Which step?", step="1", command_name="read_status"))
+
+
+def test_step_selection_cannot_add_a_field_or_expand_the_offered_choices():
+    from copy import deepcopy
+
+    original = _step_question()
+    for case in ("changed", "missing", "wrong_type", "smaller", "no_guide",
+                 "wrong_question", "zero", "large"):
+        payload = deepcopy(original)
+        props = payload["tools"][-1]["function"]["parameters"]["properties"]
+        if case == "changed":
+            prompt = payload["messages"][0]
+            prompt["content"] = prompt["content"].replace("steps=3", "steps=4")
+        if case == "missing":
+            del props["step"]
+        if case == "wrong_type":
+            props["step"] = {"type": "integer"}
+        if case == "smaller":
+            props["step"]["enum"] = ["0", "1"]
+        if case == "no_guide":
+            payload["tools"].pop()
+        if case == "wrong_question":
+            payload["messages"][-1]["content"] = "Press the switch."
+        if case == "zero":
+            payload = _step_question(0)
+        if case == "large":
+            payload = _step_question(100)
+        forwarded, guard = consume_scope(payload, None, now_ns=101)
+        assert not guard.permitted and not forwarded.get("tools")
+        assert "question-scope" not in forwarded["messages"][0]["content"]
+
+
 def _question_payload(text="Go back to the last step.", name="lessons_explain"):
     digest = hashlib.sha256(json.dumps([text, name], separators=(",", ":")).encode()).hexdigest()
     payload = _payload(f"[wingman-question-scope/v1 100 {name} {digest}]")
