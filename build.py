@@ -62,6 +62,7 @@ def build(out: Path) -> Path:
         ("__init__.py", "__init__.py"),
         ("routing.py", "routing.py"),
         ("context_budget.py", "context_budget.py"),
+        ("command_scope.py", "command_scope.py"),
         ("server.py", "server.py"),
         ("native_messages.py", "native_messages.py"),
         ("jev_assist.py", "jev_assist.py"),
