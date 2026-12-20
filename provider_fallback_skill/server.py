@@ -14,12 +14,20 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from .command_scope import RecentRequests, consume_scope, validate_response
 from .routing import RoutingFailure
 
 _FRAME_DEADLINE = "x-wingman-waterfall-frame-deadline-ns"
 
 
-def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_only=False):
+def create_app(
+    router,
+    bearer,
+    *,
+    request_limit_bytes=8 * 1024 * 1024,
+    support_only=False,
+    command_source=None,
+):
     if (
         type(bearer) is not str
         or not bearer
@@ -36,6 +44,7 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
             await router.aclose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    recent = RecentRequests()
 
     @app.middleware("http")
     async def authenticate(request, call_next):
@@ -105,7 +114,7 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
 
     @app.post("/v1/chat/completions")
     async def completion(request: Request):
-        return await complete(request)
+        return await complete(request, allow_command_scope=True)
 
     @app.post("/v1/vision/chat/completions")
     async def vision_completion(request: Request):
@@ -114,8 +123,12 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
             local = ipaddress.ip_address(request.client.host).is_loopback
         except (ValueError, AttributeError):
             local = False
-        if support_only or not local or deadline is None or not deadline.isascii() or (
-            not deadline.isdecimal() or len(deadline) > 19
+        if (
+            support_only
+            or not local
+            or deadline is None
+            or not deadline.isascii()
+            or (not deadline.isdecimal() or len(deadline) > 19)
         ):
             return JSONResponse({"error": {"code": "invalid_frame_deadline"}}, status_code=400)
         frame_deadline_ns = int(deadline)
@@ -130,7 +143,7 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
                 pass
         return JSONResponse({"error": {"code": "frame_deadline_exceeded"}}, status_code=504)
 
-    async def complete(request: Request, *, frame_deadline_ns=None):
+    async def complete(request: Request, *, frame_deadline_ns=None, allow_command_scope=False):
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > request_limit_bytes:
@@ -162,6 +175,14 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
                 raise ValueError()
         except (ValueError, UnicodeError):
             return JSONResponse({"error": {"code": "invalid_chat_request"}}, status_code=400)
+        command_guard = None
+        if allow_command_scope and not support_only:
+            payload, command_guard = consume_scope(payload, command_source)
+            if command_guard is not None and (
+                payload.get("stream") or not recent.claim(command_guard)
+            ):
+                refusal = validate_response(b"{}", command_guard, command_source)
+                return Response(refusal, status_code=200, media_type="application/json")
         if frame_deadline_ns is None:
             upstream = await router.open(payload, bridge_port=request.url.port)
         else:
@@ -188,8 +209,30 @@ def create_app(router, bearer, *, request_limit_bytes=8 * 1024 * 1024, support_o
         if frame_deadline_ns is not None:
             headers["x-wingman-waterfall-frame-deadline"] = "applied"
         for key in ("content-type", "content-encoding"):
-            if key in upstream.response.headers:
+            if key in upstream.response.headers and not command_guard:
                 headers[key] = upstream.response.headers[key]
+        if command_guard is not None:
+            try:
+                body = bytearray()
+                async for chunk in upstream.response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > router.response_limit_bytes:
+                        raise RoutingFailure(502, "upstream_response_too_large")
+                checked = validate_response(
+                    bytes(body),
+                    command_guard,
+                    command_source,
+                    limit_bytes=router.response_limit_bytes,
+                )
+                return Response(
+                    checked, status_code=200, headers=headers, media_type="application/json"
+                )
+            except (httpx.HTTPError, TimeoutError):
+                return JSONResponse(
+                    {"error": {"code": "upstream_transport_unknown"}}, status_code=502
+                )
+            finally:
+                await upstream.aclose()
         if payload.get("stream"):
             # A later stream failure terminates this response; never try another model.
             return StreamingResponse(

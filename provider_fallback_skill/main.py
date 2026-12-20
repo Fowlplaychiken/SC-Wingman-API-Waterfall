@@ -325,7 +325,13 @@ class ProviderFallback(Skill):
                 on_event=lambda event: self._on_event(event, generation, holder["router"]),
             )
             holder["router"] = self._router
-            self._server = OwnedServer(create_app(self._router, bridge_key), port)
+            self._server = OwnedServer(
+                create_app(
+                    self._router, bridge_key,
+                    command_source=getattr(self.wingman, "commands", None),
+                ),
+                port,
+            )
             await asyncio.to_thread(self._server.start)
         if support_enabled:
             from .server import create_support_app
@@ -529,7 +535,9 @@ class ProviderFallback(Skill):
                 "The link expires after 15 idle minutes."
             )
 
-    @tool(name="provider_fallback_status", description="Show provider fallback route status.")
+    @tool(name="provider_fallback_status", description=(
+        "Show provider fallback route status. Supports per-turn command scope v1."
+    ))
     async def provider_fallback_status(self, role: str = "main") -> str:
         router = self._router_for(role)
         if not router:
