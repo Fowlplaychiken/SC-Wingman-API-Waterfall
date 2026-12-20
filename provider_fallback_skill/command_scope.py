@@ -1,4 +1,4 @@
-"""One-turn narrowing for an explicitly selected Wingman command."""
+"""One-turn checks for an explicitly selected command or a completed local reply."""
 
 from __future__ import annotations
 
@@ -11,6 +11,11 @@ import time
 from dataclasses import dataclass
 
 _MARKER_PREFIX = "[wingman-command-scope/v1"
+_GUIDE_PREFIX = "[wingman-question-scope/v1"
+_GUIDE = re.compile(
+    r"\[wingman-question-scope/v1 ([0-9]{1,19}) ([a-z][a-z0-9_]{0,48}_(?:guide|explain)) "
+    r"([0-9a-f]{64})\]"
+)
 _MARKER = re.compile(r"\[wingman-command-scope/v1 ([0-9]{1,19}) ([0-9a-f]{64}|none)\]")
 _MAX_AGE_NS = 5_000_000_000
 _REFUSAL = "I couldn't verify that command. Please name it."
@@ -96,10 +101,11 @@ class CommandScope:
     user_text: str | None
     digest: str | None
     issued_ns: int | None
+    question_tool: str | None = None
 
     @property
     def permitted(self):
-        return self.command_name is not None
+        return self.command_name is not None or self.question_tool is not None
 
 
 class RecentRequests:
@@ -190,6 +196,115 @@ def _resolve_target(payload, source, issued_ns, claimed_digest, now_ns):
     return name, user_text
 
 
+_AUDIO_PREFIX = "[wingman-local-reply/v1"
+_AUDIO = re.compile(r"\[wingman-local-reply/v1 ([0-9]{1,19}) ([0-9a-f]{64})\]")
+
+
+def _matches_local_reply(payload, marker, now_ns):
+    """One self-contained exchange. A checksum binds the request, never grants access."""
+    if (not marker or not _fresh(int(marker[1]), now_ns)
+            or payload.get("stream") or payload.get("tool_choice", "auto") not in ("auto", None)
+            or payload.get("response_format") or payload.get("functions")
+            or payload.get("function_call")):
+        return False
+    messages = payload["messages"]
+    if len(messages) < 4:
+        return False
+    user, assistant, result = messages[-3:]
+    if not all(type(m) is dict for m in (user, assistant, result)):
+        return False
+    if (user.get("role") != "user" or assistant.get("role") != "assistant"
+            or result.get("role") != "tool" or assistant.get("function_call")
+            or result.get("tool_calls") or result.get("function_call")):
+        return False
+    calls = assistant.get("tool_calls")
+    if type(calls) is not list or len(calls) != 1 or type(calls[0]) is not dict:
+        return False
+    call = calls[0]
+    function = call.get("function")
+    if call.get("type") != "function" or type(function) is not dict:
+        return False
+    name, call_id = function.get("name"), call.get("id")
+    fields = [user.get("content"), call_id, name, result.get("content")]
+    if not all(type(s) is str and 0 < len(s) <= 1024 for s in fields):
+        return False
+    if (call_id != result.get("tool_call_id") or result.get("name", name) != name
+            or name == "execute_command"):
+        return False
+    body = json.dumps(fields, ensure_ascii=True, separators=(",", ":")).encode()
+    return hmac.compare_digest(hashlib.sha256(body).hexdigest(), marker[2])
+
+
+def consume_local_reply(payload, *, now_ns=None):
+    """Remove a skill's one-turn receipt before routing, even on an invalid or old request."""
+    messages = payload.get("messages")
+    if type(messages) is not list:
+        return payload, False
+    marked = []
+    changed = None
+    for index, message in enumerate(messages):
+        if type(message) is not dict or message.get("role") != "system":
+            continue
+        text = message.get("content")
+        if type(text) is not str or _AUDIO_PREFIX not in text:
+            continue
+        if changed is None:
+            changed = list(messages)
+        kept = []
+        for line in text.splitlines(keepends=True):
+            if _AUDIO_PREFIX in line:
+                marked.append(_AUDIO.fullmatch(line.rstrip("\r\n")))
+            else:
+                kept.append(line)
+        changed[index] = dict(message, content="".join(kept))
+    if changed is None:
+        return payload, False
+    clean = dict(payload, messages=changed)
+    now = time.monotonic_ns() if now_ns is None else now_ns
+    return clean, len(marked) == 1 and _matches_local_reply(clean, marked[0], now)
+
+
+def _question_only(payload, original, match, now):
+    """Keep one already offered guide. Never add a tool or manufacture a call."""
+    issued, name, digest = int(match[1]), match[2], match[3]
+    user = payload["messages"][-1]
+    if (not _fresh(issued, now) or type(user) is not dict or user.get("role") != "user"
+            or "function_call" in original or "functions" in original
+            or payload.get("tool_choice", "auto") not in ("auto", None)
+            or type(payload.get("tools")) is not list):
+        return None
+    text = user.get("content")
+    if type(text) is not str or not 0 < len(text) <= 500:
+        return None
+    fields = json.dumps([text, name], separators=(",", ":")).encode()
+    if hashlib.sha256(fields).hexdigest() != digest:
+        return None
+    matches = [
+        t for t in payload["tools"] if type(t) is dict and t.get("type") == "function"
+        and type(t.get("function")) is dict and t["function"].get("name") == name
+    ]
+    if len(matches) != 1:
+        return None
+    tool = copy.deepcopy(matches[0])
+    fn = tool["function"]
+    schema = fn.get("parameters")
+    if (type(schema) is not dict or schema.get("type") != "object"
+            or schema.get("required") != ["question"]
+            or type(schema.get("properties")) is not dict):
+        return None
+    field = schema["properties"].get("question")
+    if type(field) is not dict or field.get("type") != "string":
+        return None
+    # Keep any caller-supplied restrictions on the surviving field.
+    schema["properties"] = {"question": field}
+    schema["additionalProperties"] = False
+    fn["description"] = (
+        "Return this guide request to the current lesson. Only include the original question."
+    )
+    payload["tools"] = [tool]
+    return CommandScope(None, text, digest, issued, question_tool=name)
+
+
 def consume_scope(payload, command_source, *, now_ns=None):
     """Return (forward_payload, guard); guard is None for an unmarked request."""
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
@@ -210,7 +325,7 @@ def consume_scope(payload, command_source, *, now_ns=None):
         lines = content.splitlines()
         kept = []
         for line in lines:
-            if _MARKER_PREFIX in line:
+            if _MARKER_PREFIX in line or _GUIDE_PREFIX in line:
                 markers.append(line)
             else:
                 kept.append(line)
@@ -232,6 +347,10 @@ def consume_scope(payload, command_source, *, now_ns=None):
             target, user_text = _resolve_target(guarded, command_source, issued_ns, digest, now_ns)
     guarded.pop("functions", None)
     guarded.pop("function_call", None)
+    if len(markers) == 1 and (guide := _GUIDE.fullmatch(markers[0])):
+        scoped = _question_only(guarded, payload, guide, now_ns)
+        if scoped:
+            return guarded, scoped
     guard = CommandScope(target, user_text, digest, issued_ns)
     pair = _enum_names(guarded)
     narrowed_tool = None if pair is None or target is None else copy.deepcopy(pair[0])
@@ -324,15 +443,21 @@ def validate_response(body, guard, command_source, *, now_ns=None, limit_bytes=8
             or not call["id"].strip()
             or call.get("type") != "function"
             or type(function) is not dict
-            or function.get("name") != "execute_command"
+            or function.get("name") != (guard.question_tool or "execute_command")
             or type(function.get("arguments")) is not str
         ):
             raise ValueError("invalid_tool_call")
         args = _loads_strict(function["arguments"])
-        if type(args) is not dict or args != {"command_name": guard.command_name}:
-            raise ValueError("wrong_command")
         if not _native_state_matches(message, calls, args):
             raise ValueError("native_state_call_mismatch")
+        if guard.question_tool:
+            if (type(args) is not dict or set(args) != {"question"}
+                    or type(args["question"]) is not str or not args["question"].strip()
+                    or len(args["question"]) > 500):
+                raise ValueError("invalid_question")
+            return body
+        if type(args) is not dict or args != {"command_name": guard.command_name}:
+            raise ValueError("wrong_command")
         commands = list(command_source.all()) if command_source is not None else []
         names = [_command_name(item) for item in commands]
         if (
@@ -356,7 +481,9 @@ def validate_response(body, guard, command_source, *, now_ns=None, limit_bytes=8
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": _REFUSAL},
+                        "message": {"role": "assistant", "content": (
+                            "Please repeat the question." if guard.question_tool else _REFUSAL
+                        )},
                         "finish_reason": "stop",
                     }
                 ]

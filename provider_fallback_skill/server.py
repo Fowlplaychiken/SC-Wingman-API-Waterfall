@@ -8,13 +8,14 @@ import ipaddress
 import json
 import time
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from .command_scope import RecentRequests, consume_scope, validate_response
+from .command_scope import RecentRequests, consume_local_reply, consume_scope, validate_response
 from .routing import RoutingFailure
 
 _FRAME_DEADLINE = "x-wingman-waterfall-frame-deadline-ns"
@@ -175,9 +176,33 @@ def create_app(
                 raise ValueError()
         except (ValueError, UnicodeError):
             return JSONResponse({"error": {"code": "invalid_chat_request"}}, status_code=400)
+        # An opt-in skill can already have spoken the answer. Never silence a
+        # command decision, a streaming caller, a visual request or Support.
+        payload, replied = consume_local_reply(payload)
         command_guard = None
         if allow_command_scope and not support_only:
             payload, command_guard = consume_scope(payload, command_source)
+            if replied and command_guard is None and router.role == "main":
+                request_id = uuid4().hex
+                return JSONResponse(
+                    {
+                        "id": "chatcmpl-" + request_id,
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": "local-reply",
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": ""},
+                            "finish_reason": "stop",
+                        }],
+                        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    },
+                    headers={
+                        "x-wingman-waterfall-request-id": request_id,
+                        "x-wingman-waterfall-role": "main",
+                        "x-wingman-waterfall-route": "local-reply",
+                    },
+                )
             if command_guard is not None and (
                 payload.get("stream") or not recent.claim(command_guard)
             ):
