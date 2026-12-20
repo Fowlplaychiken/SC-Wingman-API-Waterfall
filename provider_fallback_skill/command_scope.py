@@ -14,7 +14,7 @@ _MARKER_PREFIX = "[wingman-command-scope/v1"
 _GUIDE_PREFIX = "[wingman-question-scope/v1"
 _GUIDE = re.compile(
     r"\[wingman-question-scope/v1 ([0-9]{1,19}) ([a-z][a-z0-9_]{0,48}_(?:guide|explain)) "
-    r"([0-9a-f]{64})\]"
+    r"([0-9a-f]{64})(?: steps=([1-9][0-9]?))?\]"
 )
 _MARKER = re.compile(r"\[wingman-command-scope/v1 ([0-9]{1,19}) ([0-9a-f]{64}|none)\]")
 _MAX_AGE_NS = 5_000_000_000
@@ -102,6 +102,7 @@ class CommandScope:
     digest: str | None
     issued_ns: int | None
     question_tool: str | None = None
+    step_options: tuple[str, ...] = ()
 
     @property
     def permitted(self):
@@ -276,7 +277,9 @@ def _question_only(payload, original, match, now):
     text = user.get("content")
     if type(text) is not str or not 0 < len(text) <= 500:
         return None
-    fields = json.dumps([text, name], separators=(",", ":")).encode()
+    count = int(match[4]) if match[4] else None
+    binding = [text, name] if count is None else [text, name, count]
+    fields = json.dumps(binding, separators=(",", ":")).encode()
     if hashlib.sha256(fields).hexdigest() != digest:
         return None
     matches = [
@@ -295,14 +298,33 @@ def _question_only(payload, original, match, now):
     field = schema["properties"].get("question")
     if type(field) is not dict or field.get("type") != "string":
         return None
-    # Keep any caller-supplied restrictions on the surviving field.
-    schema["properties"] = {"question": field}
+    # Only narrow fields the caller already offers. A plain question cannot
+    # acquire a selector, and no guide can choose an operation or command.
+    options = ()
+    fields = {"question": field}
+    if count is not None:
+        step = schema["properties"].get("step")
+        if type(step) is not dict or step.get("type") != "string":
+            return None
+        options = tuple(str(i) for i in range(count + 1))
+        if "enum" in step and (
+            type(step["enum"]) is not list or any(k not in step["enum"] for k in options)
+        ):
+            return None
+        fields["step"] = {**step, "enum": list(options)}
+        schema["required"] = ["question", "step"]
+        fn["description"] = (
+            "Return the instruction number from this lesson. Use zero if none fits. "
+            "No text replies."
+        )
+    else:
+        fn["description"] = (
+            "Return this guide request to the current lesson. Only include the original question."
+        )
+    schema["properties"] = fields
     schema["additionalProperties"] = False
-    fn["description"] = (
-        "Return this guide request to the current lesson. Only include the original question."
-    )
     payload["tools"] = [tool]
-    return CommandScope(None, text, digest, issued, question_tool=name)
+    return CommandScope(None, text, digest, issued, question_tool=name, step_options=options)
 
 
 def consume_scope(payload, command_source, *, now_ns=None):
@@ -451,10 +473,13 @@ def validate_response(body, guard, command_source, *, now_ns=None, limit_bytes=8
         if not _native_state_matches(message, calls, args):
             raise ValueError("native_state_call_mismatch")
         if guard.question_tool:
-            if (type(args) is not dict or set(args) != {"question"}
+            required = {"question", "step"} if guard.step_options else {"question"}
+            if (type(args) is not dict or set(args) != required
                     or type(args["question"]) is not str or not args["question"].strip()
                     or len(args["question"]) > 500):
                 raise ValueError("invalid_question")
+            if guard.step_options and args["step"] not in guard.step_options:
+                raise ValueError("invalid_step")
             return body
         if type(args) is not dict or args != {"command_name": guard.command_name}:
             raise ValueError("wrong_command")

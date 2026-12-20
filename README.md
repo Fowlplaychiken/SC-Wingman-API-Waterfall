@@ -2,7 +2,7 @@
 
 Choose a preferred AI model and a backup for your Wingman. Waterfall routes its conversation model (**Main**), its background model (**Support**), or both through providers you configure. You keep Wingman's existing voice controls, tools, memory and workflows.
 
-**v0.4.7** · **Wingman AI 3.2.14+ / custom skill API v3** · [Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases/latest) · [Manual configuration](CONFIGURATION.md)
+**v0.4.8** · **Wingman AI 3.2.14+ / custom skill API v3** · [Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases/latest) · [Manual configuration](CONFIGURATION.md)
 
 Use hosted APIs, a compatible local model server, or a mix. Main and Support are independent and start **off**. Waterfall works as a standalone Wingman skill; it does not require other Star Citizen modules.
 
@@ -23,7 +23,7 @@ The setup page handles the internal connection details. Provider keys stay in Wi
 
 **Follow-up commands.** A compatible skill can limit one Main reply to a single saved command or to speech only. Waterfall checks the command again before returning it to Wingman. If it changed or the check expired, name the action again. No setup is needed.
 
-**Guides and local voice.** When a skill recognizes a tutorial request, Main can offer just its guide. If the skill has already spoken a readout, Main can skip the extra provider call. Compatible skills do this automatically.
+**Guides and local voice.** A compatible guide can ask the model to choose a step while keeping commands out of that turn. If the skill already spoke the answer, Main can skip the extra provider call. No setup is needed.
 
 Once setup is active, keep making your usual requests. You do not need to name Waterfall for every conversation. These requests help manage the routes:
 

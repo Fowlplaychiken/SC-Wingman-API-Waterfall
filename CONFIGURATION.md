@@ -1,6 +1,6 @@
 # Manual configuration
 
-**Guides and voice.** With compatible skills, Main 0.4.7 can limit one question to an existing guide and reject attempts to use other tools on that turn. If the skill already handled a spoken readout, Main can end the exchange without another provider call. Both checks expire after five seconds. The voice shortcut applies only to a single matching result. Streaming, Support and vision requests cannot use that shortcut.
+**Guides and voice.** Main can offer just the guide requested by a compatible skill. For questions about a specific step, 0.4.8 can limit the answer to one of the guide’s numbered choices or “unsure.” It checks the choice before passing it back. A skill that already spoke its answer can end the exchange without another provider call. Both checks expire after five seconds. The voice shortcut is for one matching result on non-streaming Main requests.
 
 Prefer **“Open provider fallback setup”** in your Wingman for the guided setup in 0.4.1. The page handles route JSON, the internal connection and bridge password. This manual alternative also supports the older 0.3.0 package. Both paths use Wingman's existing provider and skill settings; no Core changes are required. See [README.md](README.md).
 
