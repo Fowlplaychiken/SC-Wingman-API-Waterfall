@@ -37,3 +37,23 @@ def test_installed_help_links_resolve(tmp_path):
                 if url.startswith(("https://", "#")):
                     continue
                 assert "provider_fallback/" + url.split("#", 1)[0] in archive.namelist(), url
+
+
+def test_same_zip_on_windows_and_unix_checkouts(tmp_path, monkeypatch):
+    import build
+
+    original = build.ROOT
+    checkout = tmp_path / "checkout"
+    skill = checkout / "provider_fallback_skill"
+    skill.mkdir(parents=True)
+    monkeypatch.setattr(build, "ROOT", checkout)
+    text_types = {".md", ".yaml", ".html", ".py"}
+    archives = []
+    for label, eol in (("unix", b"\n"), ("windows", b"\r\n")):
+        for directory in (checkout, skill):
+            for source in (original / directory.relative_to(checkout)).iterdir():
+                if source.is_file() and (source.name == "LICENSE" or source.suffix in text_types):
+                    content = source.read_bytes().replace(b"\r\n", b"\n")
+                    (directory / source.name).write_bytes(content.replace(b"\n", eol))
+        archives.append(build.build(tmp_path / label).read_bytes())
+    assert archives[0] == archives[1]
