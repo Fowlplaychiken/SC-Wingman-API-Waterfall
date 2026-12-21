@@ -1,105 +1,42 @@
 # Wingman API Waterfall
 
-Choose a preferred AI model and a backup for your Wingman. Waterfall routes its conversation model (**Main**), its background model (**Support**), or both through providers you configure. You keep Wingman's existing voice controls, tools, memory and workflows.
+Choose a primary model and a backup for [Wingman AI](https://www.wingman-ai.com/). If your provider runs out of credits, Waterfall can send the request to the next model you chose. Use hosted services, a local model server or both.
 
-**v0.4.8** · **Wingman AI 3.2.14+ / custom skill API v3** · [Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases/latest) · [Manual configuration](CONFIGURATION.md)
+**[Download the install ZIP](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases/latest)** · [Configuration and recovery](CONFIGURATION.md) · [Model comparisons](benchmarks/gemini-2026-11-22.md)
 
-Use hosted APIs, a compatible local model server, or a mix. Main and Support are independent and start **off**. Waterfall works as a standalone Wingman skill; it does not require other Star Citizen modules.
+![How Wingman sends conversations and background requests to their own providers](docs/diagrams/WINGMAN-WATERFALL-FLOW.png)
 
-## Install and choose your models
+## Set up your first backup
 
-1. Download the skill ZIP from [Releases](https://github.com/Fowlplaychiken/SC-Wingman-API-Waterfall/releases) and extract it. Copy the `provider_fallback` folder into Wingman's `custom_skills` folder. On Windows, paste `%APPDATA%\ShipBit\WingmanAI\custom_skills` into File Explorer's address bar. The final path should end in `custom_skills\provider_fallback\default_config.yaml`.
-2. Fully quit and reopen Wingman, then enable **Provider fallback** for your chosen Wingman. Keep a backup of your profile and previous skill folder before upgrading.
-3. Add any provider keys through Wingman's **Secrets** settings. For a local server, make sure its compatible endpoint is available.
-4. Ask **“Open provider fallback setup.”** Open the private link shown in Wingman's dialog.
-5. Select **Main**, **Support**, or both. Add your providers, choose their model IDs, and put them in the order you want. Leave a role unselected to keep its existing setup.
-6. Choose **Preview changes**, **Apply reviewed changes**, then **Activate saved setup**. Wingman reloads the configuration. You do not need to restart the game.
+Requires Wingman AI 3.2.14 or later with the v3 skill interface. No other skill or game is required.
 
-The setup page handles the internal connection details. Provider keys stay in Wingman's secret store. Available-model lookup is optional; you can enter a provider's exact model ID instead. Close the page when finished. Its private link expires after 15 idle minutes; ask to open setup again for a new link.
+1. Back up your Wingman profile and any previous copy of the skill. Quit Wingman. Extract the ZIP and copy the `provider_fallback` folder into `%APPDATA%\ShipBit\WingmanAI\custom_skills` on Windows.
+2. Reopen Wingman and enable **Provider fallback** on your assistant. Save provider keys in Wingman’s **Secrets**. For a local model, start its compatible server.
+3. Say **“Open provider fallback setup.”** Use the private link in the dialog. It expires after 15 idle minutes.
+4. Start with **Main** for conversations and tools. Add your preferred model first, then its backup. Choose **Preview changes → Apply reviewed changes → Activate saved setup**.
+5. Ask **“Show provider fallback status for Main.”** Then make a normal request.
 
-**Which role should I choose?** Start with Main if you want to route spoken conversations and their existing tools. Support is for work Core already schedules, such as memory extraction and summaries, and its server settings are shared across the Wingman app. Remote Support also needs Wingman's separate compatible embedding endpoint; leave Support unchanged if you do not have one. Jev remains Wingman's decision helper.
-
-## Use it in Wingman
-
-**Follow-up commands.** A compatible skill can limit one Main reply to a single saved command or to speech only. Waterfall checks the command again before returning it to Wingman. If it changed or the check expired, name the action again. No setup is needed.
-
-**Guides and local voice.** A compatible guide can ask the model to choose a step while keeping commands out of that turn. If the skill already spoke the answer, Main can skip the extra provider call. No setup is needed.
-
-Once setup is active, keep making your usual requests. You do not need to name Waterfall for every conversation. These requests help manage the routes:
-
-| Say or type | What it does |
-| --- | --- |
-| “Open provider fallback setup.” | Opens the local page to review or change models and their order. |
-| “Show Provider fallback status for Main.” | Shows the Main routes and their current health. Ask for Support to inspect that role instead. |
-| “List available models for my route named backup.” | Queries the configured route with that ID. Use the route ID you chose in setup. |
-| “Reset Provider fallback exhaustion for Main.” | Clears remembered exhaustion after you have repaired the account or key. You can request Support separately. |
-
-Wingman interprets ordinary phrasing and calls the skill's typed tools. The tool names are `provider_fallback_setup`, `provider_fallback_status`, `provider_fallback_models` and `provider_fallback_reset`; status and reset accept a `main` or `support` role.
-
-**Using Wailing Wilma?** Its optional [vision connection](CONFIGURATION.md#optional-vision-connection) can share Main’s image-capable routes. Each frame keeps its original time limit as Waterfall tries a backup. Installing Waterfall alone never turns on screen capture.
+Both roles start off. **Support** covers background tasks such as summaries and memory, and affects all assistants. Leave it unchanged unless you have a compatible embedding endpoint. [Compare the roles](docs/MODEL-ROLES.md).
 
 ## When a provider fails
 
-Each role has its own fallback policy. New configurations default to **Credit exhaustion only**. Choose **Provider availability** if you also want eligible temporary failures to try a backup, or **Manual only** to avoid automatic fallback. Advanced per-route settings can override the role policy. Older Main profiles without a policy retain their previous availability behavior.
-
-| What happens | What to expect and do |
+| Policy | What happens |
 | --- | --- |
-| The provider explicitly reports exhausted credits / HTTP 402 | An eligible backup can be tried. The exhausted account stays skipped until reset, a credential update, or module restart. Restore credits, then request a reset. |
-| Rate limit, eligible server error, or connection failure | Availability policy can try an eligible backup and temporarily cool down the failed route. Check status; a temporary cooldown is not a declaration that your credits ran out. |
-| Missing key, HTTP 401 or 404 | The request fails unless the selected policy permits a backup. Check the secret reference, endpoint and model ID, then reset or repair the configuration. |
-| Policy refusal / HTTP 403 | The refusal stays visible. Waterfall does not send it to another provider to get around the refusal. |
-| Uncertain timeout, HTTP 504, or interrupted response/stream | The request stops without replay through another model. Check the outcome before making a new request. |
+| **Credit exhaustion only** · default for new setups | An explicit out-of-credit response can send the request to an eligible backup. |
+| **Provider availability** | Eligible temporary failures, such as rate limits, can also trigger a switch. |
+| **Manual only** | You choose when to change providers. |
 
-Only eligible failures before successful response headers can fall through. If no route is usable, you see an error. Switch notices identify the role and route/model when available. After recovery, the next request can try the preferred route again and report its successful return. A reset does not add credits.
+A timeout, an interrupted reply or a policy refusal stops the request. Check the result before asking again. **Any attempted route can incur charges.** Per-route settings and older profiles can behave differently. [Failure rules and costs](CONFIGURATION.md#fallback-and-billing).
 
-API calls may cost money on **any attempted route**. Switching models can change price and capabilities. Waterfall does not report provider billing totals, and separate keys or model names can share one account's quota. See [failure policies and billing limits](CONFIGURATION.md#fallback-and-billing).
-
-**Return to your previous setup:** use **Undo last setup** while the saved settings still match that setup, then activate the restored configuration. Otherwise restore the previous Core Main and Support settings from your backup. Do this **before disabling or removing Waterfall**; turning a role off does not restore Core's previous provider selection. If setup saves but activation fails, reload the configuration in Wingman.
-
-## How it fits
-
-![Wingman with optional provider fallback](docs/diagrams/WINGMAN-WATERFALL-FLOW.png)
-
-Core still schedules work and executes tools. Waterfall selects a configured provider/model for enabled Main or Support requests. Main and Support do not become a new chain that every request must pass through.
+After restoring credit, say **“Reset provider fallback exhaustion for Main.”** To remove Waterfall, use **Undo last setup** and activate the restored settings first. If the settings have changed, [restore your previous providers](CONFIGURATION.md#return-to-stock-providers) before disabling the skill.
 
 <details>
-<summary>Compare Wingman's stock flow</summary>
+<summary>Optional features and examples</summary>
 
-![Wingman's stock conversation flow](docs/diagrams/WINGMAN-STOCK-FLOW.png)
-
-The same roles, tools and workflows remain in place. [Read about Main, Support and Jev](docs/MODEL-ROLES.md).
-
-</details>
-
-### Context and reply limits
-
-In setup, expand **Context and reply limits (optional)** for a BYOK or local model. Enter the context actually available from that provider/server, the maximum reply, and room for tool results. Leave the fields blank to keep existing behavior. Wingman-hosted Support keeps Wingman's limits.
-
-Waterfall checks whether a request fits; it does not silently delete conversation messages to squeeze them into a smaller backup. Tool-result continuations can use the reserved room. Counts are padded estimates rather than exact provider billing counts, and these settings cannot increase a model's or Core's actual limit. See [context budgets](CONFIGURATION.md#optional-context-budgets).
-
-## Measured examples, with limits
-
-These comparisons help explain tradeoffs in the tested configurations. They use **AI-reviewed development fixtures**, not a human gold set, held-out qualification, or live gameplay. They do not establish that one model is best for every Wingman task. Timings exclude speech, UI and Core scheduling; cost estimates are not invoices, and unreported hosted billing remains unknown.
-
-### Main · Conversation and tool workflows
-
-![Fully correct tasks, median response time and API cost per 1,000 tasks for Haiku, Gemini and local Qwen](benchmarks/gemini-main-2026-11-22.png)
-
-On the paired repeat, Haiku at provider defaults answered 21/24 correctly in 2.36 seconds. Explicit low effort answered 19/24 in 2.18 seconds. The first runs scored 16/24 and 19/24. [See the tasks, costs and scoring](benchmarks/gemini-2026-11-22.md).
-
-<details>
-<summary>Earlier Main comparison with and without the optional Jev helper</summary>
-
-![Direct Main model compared with optional Jev first-tool selection](benchmarks/WINGMAN-JEV-PAIRED-COMPARISON.png)
-
-This experiment adds a first-tool selection call to individual Main routes. Wingman’s stock Jev decisions have their own workflow. [Earlier Main trial and results](benchmarks/REPORT.md).
+- Say **“List available models for my route named backup.”** Substitute your own route ID.
+- [Follow-up commands](CONFIGURATION.md#follow-up-commands) let compatible guides narrow a reply to a single choice or speak without a second provider call.
+- [Context and reply limits](CONFIGURATION.md#optional-context-budgets) reserve room for tool results when a backup model has a smaller window.
+- [Wailing Wilma](https://github.com/Fowlplaychiken/Wailing-Wilma) can share image-capable Main routes through the optional [vision connection](CONFIGURATION.md#optional-vision-connection). Installing Waterfall leaves screen capture off.
+- Compare [conversation and tool trials](benchmarks/REPORT.md) and [background tasks](benchmarks/SUPPORT-REPORT.md). The results use small, AI-reviewed examples. They exclude speech and live gameplay.
 
 </details>
-
-### Support · Memory, summaries and tool results
-
-![Background task correctness, median time and cost per 1,000 tasks for direct Haiku, hosted Haiku, Gemini and local Qwen](benchmarks/gemini-support-2026-11-22.png)
-
-Flash-Lite was quickest at 0.80 seconds and tied direct Haiku on fully correct answers. Haiku had the lower estimated API cost. Wingman-hosted Support drew on the Wingman account, whose billing was unreported. [Latest Support results](benchmarks/gemini-2026-11-22.md#support) · [Earlier hosted, direct and local comparison](benchmarks/SUPPORT-REPORT.md).
-
-“Provider defaults” leaves the provider's thinking settings unspecified. In the recorded Haiku 5.5 trials that meant adaptive thinking; other chart rows explicitly selected an effort level or disabled thinking.
