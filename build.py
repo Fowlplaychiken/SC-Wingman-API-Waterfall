@@ -71,6 +71,8 @@ def build(out: Path) -> Path:
         ("setup.html", "setup.html"),
     ):
         files[f"dependencies/{namespace}/" + package_name] = (source / source_name).read_bytes()
+    # These are all text files. Windows and Unix checkouts must hash the same bytes.
+    files = {name: data.replace(b"\r\n", b"\n") for name, data in files.items()}
     manifest = {
         "schema_version": 1,
         "name": "ProviderFallback",
