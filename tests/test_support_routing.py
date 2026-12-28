@@ -99,6 +99,7 @@ def test_hosted_quota_fallback_shape_notices_and_shared_account_exhaustion():
         (503, {"error": {"message": "Backend recovering"}}, "fallback_disabled_for_error"),
         (403, {"error": {"code": "denied"}}, "provider_refused"),
         (200, {"choices": []}, "support_response_invalid"),
+        (200, {"choices": [{"message": {"content": "  \n"}}]}, "support_response_invalid"),
     ],
 )
 def test_hosted_errors_are_not_hidden_or_replayed(status, body, code):

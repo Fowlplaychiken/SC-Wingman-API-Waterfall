@@ -285,6 +285,10 @@ def from_native(response, model):
     }.get(response.get("stop_reason"))
     if reason is None:
         raise NativeMessagesError("unsupported_stop_reason")
+    # A successful HTTP exchange can end before any usable answer arrives.
+    # Never offer a tool from a truncated turn, even if its JSON looks complete.
+    if bool(calls) != (reason == "tool_calls") or (not calls and not text.strip()):
+        raise NativeMessagesError("incomplete_native_response")
     usage = response.get("usage")
     if (
         type(usage) is not dict

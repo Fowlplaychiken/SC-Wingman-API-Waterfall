@@ -84,6 +84,43 @@ def test_native_messages_tool_roundtrip_over_http():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "reason,blocks",
+    [
+        ("max_tokens", []),
+        ("end_turn", [{"type": "text", "text": " \n "}]),
+        ("end_turn", native_response()["content"][:1]),
+        ("tool_use", [{"type": "text", "text": "checking now"}]),
+        ("max_tokens", native_response()["content"]),
+        ("end_turn", native_response()["content"]),
+    ],
+)
+def test_unusable_native_success_stops_before_tools_or_a_second_provider(reason, blocks):
+    async def run():
+        hosts = []
+
+        def handler(request):
+            hosts.append(request.url.host)
+            return httpx.Response(200, json={**native_response(), "content": blocks, "stop_reason": reason})
+
+        routes = (
+            RouteSpec("native", "https://api.anthropic.com/v1/messages", "m",
+                      wire_protocol="anthropic_messages"),
+            RouteSpec("backup", "http://localhost:9000/v1/chat/completions", "q"),
+        )
+        router = make_router(handler, routes)
+        try:
+            with pytest.raises(RoutingFailure) as exc:
+                await router.open({"messages": [{"role": "user", "content": "lookup"}]})
+            assert (exc.value.status, exc.value.code) == (502, "native_response_invalid")
+            assert hosts == ["api.anthropic.com"]
+            assert not router.status()["routes"][0]["credit_exhausted"]
+        finally:
+            await router.aclose()
+
+    asyncio.run(run())
+
+
 def test_native_credit_fallback_strips_private_state_and_header_without_key():
     async def run():
         seen = []

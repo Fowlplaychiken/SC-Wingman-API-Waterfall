@@ -25,6 +25,15 @@ def native_response():
     }
 
 
+def test_truncated_speech_remains_marked_short_without_offering_a_tool():
+    response = native_response()
+    response.update(stop_reason="max_tokens", content=[{"type": "text", "text": "One step"}])
+    choice = from_native(response, MODEL)["choices"][0]
+    assert choice["finish_reason"] == "length"
+    assert choice["message"]["content"] == "One step"
+    assert "tool_calls" not in choice["message"]
+
+
 def test_sdk_roundtrip_preserves_opaque_thinking_and_tool_result():
     ChatCompletion = pytest.importorskip("openai.types.chat").ChatCompletion
     completion = from_native(native_response(), MODEL)

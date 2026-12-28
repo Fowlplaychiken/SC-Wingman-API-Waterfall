@@ -490,10 +490,9 @@ class ProviderWaterfall:
                         try:
                             raw_reply = await self._read(response)
                             reply = json.loads(raw_reply)
-                            choice = reply["choices"][0]
-                            if type(choice["message"]["content"]) is not str or choice[
-                                "message"
-                            ].get("tool_calls"):
+                            message = reply["choices"][0]["message"]
+                            content = message["content"]
+                            if type(content) is not str or not content.strip() or message.get("tool_calls"):
                                 raise ValueError()
                         except (ValueError, TypeError, KeyError, IndexError):
                             raise RoutingFailure(502, "support_response_invalid") from None

@@ -89,6 +89,8 @@ New Main and Support routes default to `credits_only`; `availability` and `manua
 | Connection failure | Temporary cooldown. |
 | Policy refusal / HTTP 403 | Returns the refusal; never routes around it. |
 | Ambiguous timeout / HTTP 504 / partial response or stream | Stops; does not replay through another model. |
+| Native Messages returns no usable reply or an unfinished tool call | Stops with `native_response_invalid`. No tool is offered. Check the reply limit before making a new request. |
+| Support returns only whitespace | Stops with `support_response_invalid`. Check the background model and its reply limit. |
 
 Only eligible failures before successful response headers can fall through. An interrupted stream is never replayed. Exhaustion and cooldown state is in memory, not a billing ledger. Routes may share an account and credit pool; separate keys or model names do not prove independent quota. Report account-level exhaustion only when the provider makes that scope clear.
 
