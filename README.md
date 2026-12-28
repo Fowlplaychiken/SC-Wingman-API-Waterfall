@@ -28,6 +28,8 @@ Both roles start off. **Support** covers background tasks such as summaries and 
 
 A timeout, an interrupted reply or a policy refusal stops the request. Check the result before asking again. **Any attempted route can incur charges.** Per-route settings and older profiles can behave differently. [Failure rules and costs](CONFIGURATION.md#fallback-and-billing).
 
+If a voice reply is empty or stops mid-command, check the model’s reply limit. Waterfall rejects empty native replies and incomplete native tool calls. A second provider won’t repeat that request automatically.
+
 After restoring credit, say **“Reset provider fallback exhaustion for Main.”** To remove Waterfall, use **Undo last setup** and activate the restored settings first. If the settings have changed, [restore your previous providers](CONFIGURATION.md#return-to-stock-providers) before disabling the skill.
 
 <details>
